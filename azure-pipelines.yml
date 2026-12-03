@@ -66,16 +66,46 @@ stages:
             inputs:
               command: 'build'
               projects: 'src/**/Worker.fsproj'
-              arguments: '-r $(Runtime) --configuration $(Configuration) -p:DefineConstants=AZ'
+              arguments: '-r $(Runtime) --configuration $(Configuration) --artifacts-path $(Agent.TempDirectory)/dotnet-artifacts/az -p:DefineConstants=AZ'
               publishWebProjects: false
           - task: DotNetCoreCLI@2
             name: Publish
             inputs:
               command: 'publish'
               projects: 'src/**/Worker.fsproj'
-              arguments: '-r $(Runtime) --configuration $(Configuration) --sc -p:PublishSingleFile=true -p:Version="$(VersionNumber)" -o $(Build.ArtifactStagingDirectory)/az -p:DefineConstants=AZ'
+              arguments: '-r $(Runtime) --configuration $(Configuration) --artifacts-path $(Agent.TempDirectory)/dotnet-artifacts/az --sc -p:PublishSingleFile=true -p:Version="$(VersionNumber)" -o $(Build.ArtifactStagingDirectory)/az -p:DefineConstants=AZ'
               publishWebProjects: false
               zipAfterPublish: false
+          - task: Bash@3
+            displayName: Verify Azure container startup
+            inputs:
+              targetType: 'inline'
+              script: |
+                set -euo pipefail
+                image="worker-startup-az:$(Build.BuildId)"
+                docker build --tag "$image" "$(Build.ArtifactStagingDirectory)/az/Worker"
+                cid="$(docker run --detach \
+                  --env 'Storage__ConnectionString=UseDevelopmentStorage=true' \
+                  --env 'AWS_ACCESS_KEY_ID=test' \
+                  --env 'AWS_SECRET_ACCESS_KEY=test' \
+                  --env 'AWS_REGION=us-east-1' \
+                  --env 'AWS_EC2_METADATA_DISABLED=true' \
+                  "$image")"
+                cleanup() {
+                  docker rm --force "$cid" >/dev/null 2>&1 || true
+                }
+                trap cleanup EXIT
+                sleep 5
+                if [ "$(docker inspect --format='{{.State.Running}}' "$cid")" != "true" ]; then
+                  docker logs "$cid"
+                  exit 1
+                fi
+                logs="$(docker logs "$cid")"
+                printf '%s\n' "$logs"
+                if ! printf '%s\n' "$logs" | grep -Fq 'Application started.'; then
+                  echo "Worker container did not report successful host startup."
+                  exit 1
+                fi
           - task: PublishBuildArtifacts@1
             name: Pack
             inputs:
@@ -93,16 +123,46 @@ stages:
             inputs:
               command: 'build'
               projects: 'src/**/Worker.fsproj'
-              arguments: '-r $(Runtime) --configuration $(Configuration) -p:DefineConstants=AWS'
+              arguments: '-r $(Runtime) --configuration $(Configuration) --artifacts-path $(Agent.TempDirectory)/dotnet-artifacts/aws -p:DefineConstants=AWS'
               publishWebProjects: false
           - task: DotNetCoreCLI@2
             name: Publish
             inputs:
               command: 'publish'
               projects: 'src/**/Worker.fsproj'
-              arguments: '-r $(Runtime) --configuration $(Configuration) --sc -p:PublishSingleFile=true -p:Version="$(VersionNumber)" -o $(Build.ArtifactStagingDirectory)/aws -p:DefineConstants=AWS'
+              arguments: '-r $(Runtime) --configuration $(Configuration) --artifacts-path $(Agent.TempDirectory)/dotnet-artifacts/aws --sc -p:PublishSingleFile=true -p:Version="$(VersionNumber)" -o $(Build.ArtifactStagingDirectory)/aws -p:DefineConstants=AWS'
               publishWebProjects: false
               zipAfterPublish: false
+          - task: Bash@3
+            displayName: Verify AWS container startup
+            inputs:
+              targetType: 'inline'
+              script: |
+                set -euo pipefail
+                image="worker-startup-aws:$(Build.BuildId)"
+                docker build --tag "$image" "$(Build.ArtifactStagingDirectory)/aws/Worker"
+                cid="$(docker run --detach \
+                  --env 'Storage__ConnectionString=UseDevelopmentStorage=true' \
+                  --env 'AWS_ACCESS_KEY_ID=test' \
+                  --env 'AWS_SECRET_ACCESS_KEY=test' \
+                  --env 'AWS_REGION=us-east-1' \
+                  --env 'AWS_EC2_METADATA_DISABLED=true' \
+                  "$image")"
+                cleanup() {
+                  docker rm --force "$cid" >/dev/null 2>&1 || true
+                }
+                trap cleanup EXIT
+                sleep 5
+                if [ "$(docker inspect --format='{{.State.Running}}' "$cid")" != "true" ]; then
+                  docker logs "$cid"
+                  exit 1
+                fi
+                logs="$(docker logs "$cid")"
+                printf '%s\n' "$logs"
+                if ! printf '%s\n' "$logs" | grep -Fq 'Application started.'; then
+                  echo "Worker container did not report successful host startup."
+                  exit 1
+                fi
           - task: PublishBuildArtifacts@1
             name: Pack
             inputs:
